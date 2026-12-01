@@ -8,6 +8,9 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.json">
 <meta name="apple-mobile-web-app-title" content="カジノ">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
   :root{
     --ink:#221a10; --gold:#ffc93c; --gold2:#f5a623; --felt:#0e6b3f; --felt-d:#0a4d2d;
@@ -126,26 +129,24 @@
   .bet-btn.selected{ background:var(--pink); color:#fff; }
   .mini{ font-size:12.5px; color:#6b5d43; }
 
-  /* カード表示 */
-  .cards{ display:flex; gap:5px; flex-wrap:wrap; min-height:56px; align-items:center; }
-  .card{
-    width:40px; height:56px; border-radius:7px; background:#fff; border:2px solid var(--ink);
-    display:flex; flex-direction:column; align-items:center; justify-content:center;
-    font-size:17px; font-weight:900; line-height:1.05; box-shadow:0 2px 0 rgba(0,0,0,.25);
+  /* 着席中の最小UI：上部の小バナー＋下端の細い半透明バー（カード表示は3Dのみ） */
+  #game-banner{
+    position:absolute; top:calc(54px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+    background:rgba(18,14,8,.85); color:#ffe9a8; border:2px solid rgba(255,233,168,.55);
+    border-radius:999px; padding:5px 16px; font-size:15px; font-weight:900; white-space:nowrap;
+    display:none; z-index:8; max-width:94vw; overflow:hidden; text-overflow:ellipsis;
   }
-  .card .suit{ font-size:15px; }
-  .card.red{ color:var(--red); }
-  .card.back{
-    background:repeating-linear-gradient(45deg,#b03a5b 0 6px,#8e2a47 6px 12px); color:transparent; border-color:var(--ink);
+  #action-bar{
+    position:absolute; left:50%; transform:translateX(-50%);
+    bottom:calc(8px + env(safe-area-inset-bottom)); z-index:10;
+    display:none; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center;
+    background:rgba(18,14,8,.82); border:2px solid rgba(255,233,168,.45); border-radius:999px;
+    padding:6px 12px; max-width:97vw; color:#fff;
   }
-  .card.dim{ opacity:.45; }
-  .hand-block{ background:#fff; border:2.5px solid var(--ink); border-radius:14px; padding:8px 10px; margin-bottom:8px; }
-  .hand-block.turn{ border-color:var(--pink); box-shadow:0 0 0 3px rgba(255,107,157,.4); }
-  .hand-block .who{ font-size:13.5px; font-weight:900; display:flex; gap:8px; align-items:center; }
-  .badge{ font-size:11px; border:2px solid var(--ink); border-radius:999px; padding:0 8px; background:var(--soft); }
-  .badge.pink{ background:var(--pink); color:#fff; }
-  .badge.gold{ background:var(--gold); }
-  .badge.teal{ background:var(--teal); color:#fff; }
+  #action-bar .bar-row{ display:flex; gap:7px; align-items:center; }
+  #action-bar .bar-label{ font-size:12.5px; font-weight:900; color:#ffe9a8; }
+  #bar-info{ font-size:13px; font-weight:900; color:#ffe9a8; white-space:nowrap; }
+  .title-hint{ font-size:12.5px; color:#9fc4ab; margin:2px 0 0; }
 
   /* スロット */
   .slot-reels{ display:flex; gap:10px; justify-content:center; margin:6px 0 10px; }
@@ -201,7 +202,7 @@
     #btn-stand{ right:auto; left:22px; bottom:calc(24px + env(safe-area-inset-bottom)); }
     /* スティックは少し小さくして画面の高さを圧迫しない */
     #stick-base{ width:112px; height:112px; bottom:calc(18px + env(safe-area-inset-bottom)); }
-    #toast{ bottom:calc(18px + env(safe-area-inset-bottom)); }
+    #toast{ bottom:calc(84px + env(safe-area-inset-bottom)); }
     .modal{ width:min(94vw,560px); max-height:92dvh; }
     .logo{ font-size:min(9vw,52px); }
   }
@@ -229,6 +230,7 @@
     <button id="btn-join" class="btn teal">コードで参加</button>
     <p id="title-err" class="err"></p>
     <button id="btn-howto-all" class="howto-link">あそびかた</button>
+    <p class="title-hint">📱 ホーム画面に追加すると全画面で遊べるよ</p>
   </div>
 </section>
 
@@ -269,51 +271,32 @@
     <div class="paytable" id="slot-paytable" style="margin-top:10px"></div>
   </div>
 
-  <!-- ブラックジャックパネル -->
-  <div id="panel-bj" class="panel">
-    <div class="panel-head">
-      <p class="panel-title">🂡 ブラックジャック</p><span class="spacer"></span>
-      <button class="btn small white" data-howto="bj">あそびかた</button>
-    </div>
-    <p class="panel-msg" id="bj-msg">ベットを待っています…</p>
-    <div class="hand-block" id="bj-dealer-block">
-      <div class="who">🎩 ディーラー <span class="badge gold" id="bj-dealer-score"></span></div>
-      <div class="cards" id="bj-dealer-cards"></div>
-    </div>
-    <div id="bj-hands"></div>
-    <div class="row center" id="bj-bet-row">
-      <span class="mini">ベット:</span>
+  <!-- 着席中の状況バナー（上部中央に小さく） -->
+  <div id="game-banner"></div>
+
+  <!-- 着席中の操作バー（下端の細い半透明バー。ボタンと最小限の文字だけ、カード表示は入れない） -->
+  <div id="action-bar">
+    <span id="bar-info"></span>
+    <div class="bar-row" id="bj-bet-row" style="display:none">
+      <span class="bar-label">ベット</span>
       <button class="btn small bet-btn" data-bjbet="10">10</button>
       <button class="btn small bet-btn selected" data-bjbet="50">50</button>
       <button class="btn small bet-btn" data-bjbet="100">100</button>
-      <button class="btn" id="btn-bj-bet">ベットする</button>
+      <button class="btn small" id="btn-bj-bet">ベットする</button>
     </div>
-    <div class="row center" id="bj-act-row" style="display:none">
-      <button class="btn" id="btn-bj-hit">ヒット</button>
-      <button class="btn teal" id="btn-bj-stand">スタンド</button>
+    <div class="bar-row" id="bj-act-row" style="display:none">
+      <button class="btn small" id="btn-bj-hit">ヒット</button>
+      <button class="btn small teal" id="btn-bj-stand">スタンド</button>
     </div>
-  </div>
-
-  <!-- ポーカーパネル -->
-  <div id="panel-poker" class="panel">
-    <div class="panel-head">
-      <p class="panel-title">♠️ ポーカー</p><span class="spacer"></span>
-      <button class="btn small white" data-howto="poker">あそびかた</button>
+    <div class="bar-row" id="poker-start-row" style="display:none">
+      <button class="btn small" id="btn-poker-start">ゲーム開始（空席はCPU）</button>
     </div>
-    <p class="panel-msg" id="poker-msg">参加者が座るのを待っています…</p>
-    <div class="hand-block">
-      <div class="who">🃏 ボード <span class="badge gold" id="poker-pot"></span></div>
-      <div class="cards" id="poker-board"></div>
+    <div class="bar-row" id="poker-act-row" style="display:none">
+      <button class="btn small red" id="btn-pk-fold">フォールド</button>
+      <button class="btn small teal" id="btn-pk-call">コール</button>
+      <button class="btn small" id="btn-pk-raise">レイズ</button>
     </div>
-    <div id="poker-seats"></div>
-    <div class="row center" id="poker-start-row">
-      <button class="btn" id="btn-poker-start">ゲーム開始（空席はCPU）</button>
-    </div>
-    <div class="row center" id="poker-act-row" style="display:none">
-      <button class="btn red" id="btn-pk-fold">フォールド</button>
-      <button class="btn teal" id="btn-pk-call">コール</button>
-      <button class="btn" id="btn-pk-raise">レイズ</button>
-    </div>
+    <button class="btn small white" id="btn-bar-howto">？</button>
   </div>
 </section>
 
@@ -628,6 +611,50 @@ const sc = evaluateHand([...holeIds,...boardIds]);
 // カテゴリを主軸に 0..1 へ
 return Math.max(0.05, Math.min(0.98, sc[0] / 8 * 0.85 + (sc[1] || 0) / 14 * 0.13));
 }
+/* ---------- テーブル上のカード配置・着席カメラ（幾何） ---------- */
+// テーブル天面の高さと縁（リム）の寸法。3D描画側（buildStationMesh）と必ず一致させること。
+const TABLE_Y = 1.105;
+const TABLE_RIM = { tube: 0.09, y: 1.08 };
+// テーブルの楕円の半軸（buildStationMesh の円柱スケールと一致）
+function tableEllipse(st) {
+const r = st.type === "poker"? 2.6: 2.3;
+return { rx: r * (st.type === "poker"? 2.15: 2.0), rz: r * 1.05 };
+}
+// デッキ位置：ディーラーの立ち位置からテーブル中央寄り
+function deckPos(st) {
+return { x: st.x + st.dealer.dx * 0.55, z: st.z + st.dealer.dz * 0.55 };
+}
+// 座席の前にカードを置く位置（テーブル中心→座席の 48% 地点、複数枚は扇形に広げる）
+function seatCardPos(st, seatIdx, i, n) {
+const sp = seatWorldPos(st, seatIdx);
+const cx = st.x + (sp.x - st.x) * 0.48, cz = st.z + (sp.z - st.z) * 0.48;
+let dx = st.x - sp.x, dz = st.z - sp.z;
+const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+const px = -dz, pz = dx; // 座席から見た横方向
+const off = (i - (n - 1) / 2) * 0.36;
+return { x: cx + px * off, z: cz + pz * off, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) };
+}
+function dealerCardPos(st, i, n) {
+const dp = deckPos(st);
+return { x: dp.x + (i - (n - 1) / 2) * 0.62, z: dp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
+}
+function boardCardPos(st, i) {
+return { x: st.x + (i - 2) * 0.64, z: st.z + 0.15, y: TABLE_Y + i * 0.003, yaw: 0 };
+}
+// 着席カメラ：座席のすぐ後ろ（テーブル寄り 0.55）、目の高さ 1.66。
+// 注視点は「自分の手札とディーラーの手札の中間（テーブル面）」で、やや見下ろす角度になる。
+const SEAT_EYE_H = 1.66, SEAT_CAM_FORWARD = 0.55;
+function seatCamera(st, seatIdx) {
+const sp = seatWorldPos(st, seatIdx);
+let dx = st.x - sp.x, dz = st.z - sp.z;
+const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+const own = seatCardPos(st, seatIdx, 0, 1);
+const dc = dealerCardPos(st, 0, 1);
+return {
+pos: { x: sp.x + dx * SEAT_CAM_FORWARD, y: SEAT_EYE_H, z: sp.z + dz * SEAT_CAM_FORWARD },
+look: { x: (own.x + dc.x) / 2, y: TABLE_Y, z: (own.z + dc.z) / 2 }
+};
+}
 // === PURE LOGIC END ===
 </script>
 <script type="module">
@@ -907,10 +934,22 @@ function buildStationMesh(st) {
     new THREE.MeshStandardMaterial({ color: 0x0e6b3f, roughness: 0.85 }));
   table.scale.set(isPoker ? 2.15 : 2.0, 1, 1.05);
   table.position.set(st.x, 0.95, st.z); table.castShadow = true; table.receiveShadow = true; scene.add(table);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(isPoker ? 2.6 : 2.3, 0.13, 10, 36),
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(isPoker ? 2.6 : 2.3, TABLE_RIM.tube, 10, 36),
     new THREE.MeshStandardMaterial({ color: 0x5a3a1e, roughness: 0.7 }));
   rim.scale.set(isPoker ? 2.15 : 2.0, 1.05, 1);
-  rim.rotation.x = Math.PI / 2; rim.position.set(st.x, 1.1, st.z); scene.add(rim);
+  rim.rotation.x = Math.PI / 2; rim.position.set(st.x, TABLE_RIM.y, st.z); scene.add(rim);
+  // テーブル上のカードが読みやすいよう、真上からスポットライトを当てる
+  const spot = new THREE.SpotLight(0xfff3d0, 1.35, 0, Math.PI / 4, 0.6, 0);
+  spot.position.set(st.x, 4.55, st.z);
+  spot.target.position.set(st.x, TABLE_Y, st.z);
+  scene.add(spot); scene.add(spot.target);
+  const shade = new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.42, 20, 1, true),
+    new THREE.MeshStandardMaterial({ color: 0x2c2140, roughness: 0.6, side: THREE.DoubleSide }));
+  shade.position.set(st.x, 4.52, st.z); scene.add(shade);
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0xfff3d0, emissive: 0xffdf9e, emissiveIntensity: 2.2 }));
+  bulb.position.set(st.x, 4.36, st.z); scene.add(bulb);
+  box(0.05, 0.5, 0.05, 0x111111, st.x, 4.85, st.z);
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.9, 0.85, 12),
     new THREE.MeshStandardMaterial({ color: 0x33241a, roughness: 0.8 }));
   base.position.set(st.x, 0.43, st.z); scene.add(base);
@@ -1051,8 +1090,10 @@ function sitDown(stationId, idx) {
   $("station-banner").style.display = "none";
   $("btn-stand").style.display = "block";
   $("stick-base").style.display = "none";
-  if (stationId === "bj") $("panel-bj").classList.add("open");
-  if (stationId === "poker") $("panel-poker").classList.add("open");
+  if (stationId === "bj" || stationId === "poker") {
+    $("action-bar").style.display = "flex";
+    renderBjPanel(); renderPokerPanel();
+  }
   syncNow();
 }
 function standUp() {
@@ -1068,8 +1109,8 @@ function standUp() {
   me.x = p.x; me.z = p.z;
   $("btn-stand").style.display = "none";
   $("stick-base").style.display = "block";
-  $("panel-bj").classList.remove("open");
-  $("panel-poker").classList.remove("open");
+  $("action-bar").style.display = "none";
+  $("game-banner").style.display = "none";
   syncNow();
 }
 $("btn-stand").onclick = standUp;
@@ -1137,7 +1178,7 @@ $("hud-chips").onclick = () => {
 /* ================= 3Dカード（テーブル上のトランプ） ================= */
 // bj / poker の共有状態から「いまテーブルにあるべきカード」を計算し、
 // ディーラーのデッキ位置からスライドして置かれる／めくられるアニメーションで表示する。
-const CARD_W = 0.55, CARD_D = 0.78, TABLE_Y = 1.105; // テーブル天面 ≒ 1.09
+const CARD_W = 0.55, CARD_D = 0.78; // TABLE_Y（天面の高さ）は純粋ロジック側で定義
 const cardTexCache = {};
 function cardFaceTexture(id) {
   if (cardTexCache["f" + id]) return cardTexCache["f" + id];
@@ -1195,27 +1236,7 @@ function makeDeckMesh(st) {
   m.castShadow = true;
   return m;
 }
-// デッキ位置：ディーラーの立ち位置からテーブル中央寄り
-function deckPos(st) {
-  return { x: st.x + st.dealer.dx * 0.55, z: st.z + st.dealer.dz * 0.55 };
-}
-// 座席の前にカードを置く位置（テーブル中心→座席の 55% 地点、複数枚は扇形に広げる）
-function seatCardPos(st, seatIdx, i, n) {
-  const sp = seatWorldPos(st, seatIdx);
-  const cx = st.x + (sp.x - st.x) * 0.55, cz = st.z + (sp.z - st.z) * 0.55;
-  let dx = st.x - sp.x, dz = st.z - sp.z;
-  const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
-  const px = -dz, pz = dx; // 座席から見た横方向
-  const off = (i - (n - 1) / 2) * 0.36;
-  return { x: cx + px * off, z: cz + pz * off, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) };
-}
-function dealerCardPos(st, i, n) {
-  const dp = deckPos(st);
-  return { x: dp.x + (i - (n - 1) / 2) * 0.62, z: dp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
-}
-function boardCardPos(st, i) {
-  return { x: st.x + (i - 2) * 0.64, z: st.z + 0.15, y: TABLE_Y + i * 0.003, yaw: 0 };
-}
+// カード配置（deckPos / seatCardPos / dealerCardPos / boardCardPos）は純粋ロジック側で定義
 function seatIdxOfUid(uid, stationId) {
   const p = playersData[uid];
   return p && p.seat && p.seat.station === stationId ? p.seat.idx : -1;
@@ -1361,15 +1382,13 @@ function tick() {
   // カメラ
   let camPos, camLook;
   if (mySeat) {
-    // 一人称：座席位置の目の高さから、テーブル中央〜ディーラー方向を見る
+    // 一人称：座席のすぐ後ろ・テーブル寄りの目の高さから、
+    // 自分の手札とディーラーの手札の中間（テーブル面）を見る。
+    // 幾何は純粋ロジックの seatCamera に一元化し、テストで全席検証している。
     const st = stationById(mySeat.station);
-    const sp = seatWorldPos(st, mySeat.idx);
-    const dirx = st.x - sp.x, dirz = st.z - sp.z;
-    const dl = Math.hypot(dirx, dirz) || 1;
-    camPos = new THREE.Vector3(sp.x + dirx / dl * 0.35, 1.38, sp.z + dirz / dl * 0.35);
-    camLook = new THREE.Vector3(
-      st.x + (st.dealer ? st.dealer.dx * 0.35 : 0), 1.0,
-      st.z + (st.dealer ? st.dealer.dz * 0.35 : 0));
+    const sc = seatCamera(st, mySeat.idx);
+    camPos = new THREE.Vector3(sc.pos.x, sc.pos.y, sc.pos.z);
+    camLook = new THREE.Vector3(sc.look.x, sc.look.y, sc.look.z);
   } else {
     // カメラは必ず部屋の内側に収める。以前は (me.z + 9.8) が南壁の外に出てしまい、
     // 少し南へ歩くだけで視線が壁（高さ5）に遮られ、自キャラが見えなくなっていた。
@@ -1482,17 +1501,8 @@ sendAct("bj", { type: "bet", amount: bjBetSel});
 };
 $("btn-bj-hit").onclick = () => sendAct("bj", { type: "act", act: "hit"});
 $("btn-bj-stand").onclick = () => sendAct("bj", { type: "act", act: "stand"});
+$("btn-bar-howto").onclick = () => openHowto(mySeat && mySeat.station === "poker" ? "poker" : "bj");
 
-function cardEl(id, back = false) {
-const d = document.createElement("div");
-d.className = "card" + (back? " back": isRedCard(id)? " red": "");
-if (!back) d.innerHTML = `${(RANK_CHARS[rankOf(id)] || rankOf(id))}<span class="suit">${SUIT_CHARS[suitOf(id)]}</span>`;
-return d;
-}
-function renderCards(el, ids, hideSecond = false) {
-el.innerHTML = "";
-ids.forEach((id, i) => el.appendChild(cardEl(id, hideSecond && i === 1)));
-}
 function bjScoreText(ids, hideHole) {
 if (!ids || ids.length === 0) return "";
 if (hideHole && ids.length >= 2) {
@@ -1517,52 +1527,49 @@ renderBjPanel();
 syncTableCards();
 }
 function renderBjPanel() {
-if (!roomCode) return;
+// 着席中のみ：上部バナーと下バー（最小限の文字＋ボタン）を更新する。カードは3D表示のみ。
+if (!roomCode || !mySeat || mySeat.station !== "bj") return;
 const S = bjState;
-const seated = mySeat && mySeat.station === "bj";
-const msg = $("bj-msg");
+const banner = $("game-banner");
+const showBanner = (t) => { banner.textContent = t; banner.style.display = t? "block": "none"; };
+const myHand = S && S.hands? S.hands[myUid]: null;
+let info = "";
+if (S && S.phase!== "idle") {
+const hideHole = S.phase === "playing" || S.phase === "betting";
+const dCards = (S.dealer && S.dealer.cards) || [];
+if (dCards.length) info = `🎩 ${bjScoreText(dCards, hideHole)}`;
+if (myHand) info += `${info? " ／ ": ""}あなた ${bjScoreText(myHand.cards || []) || "-"}（ベット ${myHand.bet}）`;
+}
+$("bar-info").textContent = info;
 if (!S || S.phase === "idle") {
-msg.textContent = seated? "まもなくベット受付が始まります…": "席が空くとラウンドが始まります";
-$("bj-dealer-cards").innerHTML = ""; $("bj-dealer-score").textContent = "";
-$("bj-hands").innerHTML = ""; $("bj-bet-row").style.display = seated? "flex": "none";
+showBanner("まもなくベット受付が始まります…");
+$("bj-bet-row").style.display = "none";
 $("bj-act-row").style.display = "none";
 return;
 }
-const hideHole = S.phase === "playing" || S.phase === "betting";
-renderCards($("bj-dealer-cards"), (S.dealer && S.dealer.cards) || [], hideHole);
-$("bj-dealer-score").textContent = bjScoreText((S.dealer && S.dealer.cards) || [], hideHole);
-const hands = S.hands || {};
-const wrap = $("bj-hands"); wrap.innerHTML = "";
-for (const [uid, h] of Object.entries(hands)) {
-const div = document.createElement("div");
-div.className = "hand-block" + (S.turn === uid && S.phase === "playing"? " turn": "");
-const status = h.left? "放棄": h.status === "bust"? "バースト": h.status === "stand"? "スタンド"
-: h.status === "done"? "BJ": S.phase === "settle"? (h.outcome === "push"? "引き分け": h.delta > 0? `+${h.delta}`: `${h.delta}`)
-: S.turn === uid? "考え中…": "待機";
-div.innerHTML = `<div class="who">${uid === myUid? "🙂": "👤"} ${h.name || "プレイヤー"}
-<span class="badge">ベット ${h.bet}</span><span class="badge gold">${bjScoreText(h.cards || [])}</span>
-<span class="badge ${S.turn === uid && S.phase === "playing"? "pink": ""}">${status}</span></div>`;
-const cd = document.createElement("div"); cd.className = "cards";
-(h.cards || []).forEach((id) => cd.appendChild(cardEl(id)));
-div.appendChild(cd);
-wrap.appendChild(div);
-}
-const myHand = hands[myUid];
 if (S.phase === "betting") {
 const left = Math.max(0, Math.ceil(((S.endsAt || 0) - Date.now()) / 1000));
-msg.textContent = myHand? `ベット済み（${myHand.bet}）。配布まで あと${left}秒`: `ベット受付中！ あと${left}秒`;
-$("bj-bet-row").style.display = seated &&!myHand? "flex": "none";
+showBanner(myHand? `ベット済み（${myHand.bet}）配布まで あと${left}秒`: `ベット受付中！ あと${left}秒`);
+$("bj-bet-row").style.display = myHand? "none": "flex";
 $("bj-act-row").style.display = "none";
 } else if (S.phase === "playing") {
-msg.textContent = S.turn === myUid? "あなたの番です！ヒット or スタンド": "他のプレイヤーの番です…";
+showBanner(S.turn === myUid? "あなたの番です！ヒット or スタンド": "他のプレイヤーの番です…");
 $("bj-bet-row").style.display = "none";
-$("bj-act-row").style.display = seated && S.turn === myUid? "flex": "none";
+$("bj-act-row").style.display = S.turn === myUid? "flex": "none";
 } else if (S.phase === "settle") {
-msg.textContent = "結果発表！次のラウンドまで少しお待ちを";
+let result = "結果発表！";
+if (myHand) {
+result = myHand.left? "そのハンドは放棄しました"
+: myHand.outcome === "blackjack"? "🎉 ブラックジャック！"
+: myHand.outcome === "win"? "🎉 勝ち！"
+: myHand.outcome === "push"? "引き分け（返金）"
+: myHand.outcome === "bust"? "バースト…": "負け…";
+}
+showBanner(result);
 $("bj-bet-row").style.display = "none";
 $("bj-act-row").style.display = "none";
 } else {
-msg.textContent = "ディーラーの番です…";
+showBanner("ディーラーの番です…");
 $("bj-bet-row").style.display = "none";
 $("bj-act-row").style.display = "none";
 }
@@ -1707,61 +1714,32 @@ function onPokerState() {
   syncTableCards();
 }
 function renderPokerPanel() {
-  if (!roomCode) return;
+  // 着席中のみ：上部バナーと下バー（最小限の文字＋ボタン）を更新する。カードは3D表示のみ。
+  if (!roomCode || !mySeat || mySeat.station !== "poker") return;
   const S = pokerState;
-  const seated = mySeat && mySeat.station === "poker";
-  const wrap = $("poker-seats");
+  const banner = $("game-banner");
+  const showBanner = (t) => { banner.textContent = t; banner.style.display = t ? "block" : "none"; };
   const phaseName = { preflop: "プリフロップ", flop: "フロップ", turn: "ターン", river: "リバー", showdown: "ショーダウン", settle: "結果" };
   if (!S || S.phase === "idle") {
-    $("poker-msg").textContent = seated ? "「ゲーム開始」で対戦スタート（空席はCPUが入ります）" : "ポーカー台に座ると参加できます";
-    $("poker-board").innerHTML = ""; $("poker-pot").textContent = "";
-    wrap.innerHTML = "";
-    const st = stationById("poker");
-    st.seats.forEach((_, i) => {
-      const occ = Object.entries(playersData).find(([, p]) => p.seat && p.seat.station === "poker" && p.seat.idx === i);
-      const div = document.createElement("div");
-      div.className = "hand-block";
-      div.innerHTML = `<div class="who">${occ ? (occ[0] === myUid ? "🙂" : "👤") + " " + (occ[1].name || "プレイヤー") : "🤖 空席（CPU）"}</div>`;
-      wrap.appendChild(div);
-    });
-    $("poker-start-row").style.display = seated ? "flex" : "none";
+    showBanner("「ゲーム開始」で対戦スタート（空席はCPUが入ります）");
+    $("bar-info").textContent = "";
+    $("poker-start-row").style.display = "flex";
     $("poker-act-row").style.display = "none";
     return;
   }
   const pot = (S.seats || []).reduce((a, s) => a + (s ? s.total || 0 : 0), 0);
-  $("poker-pot").textContent = `ポット ${pot}`;
-  renderCards($("poker-board"), S.board || []);
-  if (S.phase === "settle") $("poker-msg").textContent = S.winnersText || "結果発表！";
-  else if (S.phase === "showdown") $("poker-msg").textContent = "ショーダウン！";
+  const myIdx = myPokerSeatIdx();
+  const myS = myIdx >= 0 ? S.seats[myIdx] : null;
+  let info = `ポット ${pot}`;
+  if (myS) info += ` ／ あなた ベット ${myS.bet || 0}・スタック ${myS.stack}`;
+  if (S.phase === "settle" && myS && myS.handName && !myS.folded) info += ` ／ ${myS.handName}`;
+  $("bar-info").textContent = info;
+  if (S.phase === "settle") showBanner(S.winnersText || "結果発表！");
+  else if (S.phase === "showdown") showBanner("ショーダウン！");
   else {
     const turnSeat = S.seats[S.turn];
-    $("poker-msg").textContent = `${phaseName[S.phase] || ""}：${turnSeat ? (turnSeat.uid === myUid ? "あなたの番です！" : `${turnSeat.name} の番…`) : ""}`;
+    showBanner(`${phaseName[S.phase] || ""}：${turnSeat ? (turnSeat.uid === myUid ? "あなたの番です！" : `${turnSeat.name} の番…`) : ""}`);
   }
-  wrap.innerHTML = "";
-  (S.seats || []).forEach((s, i) => {
-    if (!s) return;
-    const div = document.createElement("div");
-    div.className = "hand-block" + (S.turn === i && S.phase !== "settle" ? " turn" : "");
-    const isMe = s.kind === "human" && s.uid === myUid;
-    const badges = [`<span class="badge">スタック ${s.stack}</span>`];
-    if (s.bet > 0) badges.push(`<span class="badge gold">ベット ${s.bet}</span>`);
-    if (S.dealer === i) badges.push(`<span class="badge teal">D</span>`);
-    if (s.folded) badges.push(`<span class="badge">フォールド</span>`);
-    if (s.allin) badges.push(`<span class="badge pink">オールイン</span>`);
-    if (S.phase === "settle" && s.winAmount) badges.push(`<span class="badge gold">🏆 +${s.winAmount}</span>`);
-    if (S.phase === "settle" && s.handName && !s.folded) badges.push(`<span class="badge">${s.handName}</span>`);
-    div.innerHTML = `<div class="who">${s.kind === "cpu" ? "🤖" : isMe ? "🙂" : "👤"} ${s.name} ${badges.join("")}</div>`;
-    const cd = document.createElement("div"); cd.className = "cards";
-    if (s.hole && s.hole.length === 2) {
-      const reveal = isMe || S.phase === "settle" || S.phase === "showdown";
-      if (s.folded) { cd.appendChild(cardEl(s.hole[0])); cd.appendChild(cardEl(s.hole[1])); cd.querySelectorAll(".card").forEach((c) => c.classList.add("dim")); }
-      else if (reveal) { cd.appendChild(cardEl(s.hole[0])); cd.appendChild(cardEl(s.hole[1])); }
-      else { cd.appendChild(cardEl(0, true)); cd.appendChild(cardEl(0, true)); }
-    }
-    div.appendChild(cd);
-    wrap.appendChild(div);
-  });
-  const myIdx = myPokerSeatIdx();
   const myTurn = myIdx >= 0 && S.turn === myIdx && ["preflop", "flop", "turn", "river"].includes(S.phase);
   $("poker-act-row").style.display = myTurn ? "flex" : "none";
   $("poker-start-row").style.display = "none";
@@ -1770,7 +1748,7 @@ function renderPokerPanel() {
     const toCall = Math.max(0, (S.currentBet || 0) - (s.bet || 0));
     $("btn-pk-call").textContent = toCall > 0 ? `コール ${Math.min(toCall, s.stack)}` : "チェック";
     $("btn-pk-raise").disabled = s.stack <= toCall;
-    $("btn-pk-raise").textContent = `レイズ +20`;
+    $("btn-pk-raise").textContent = "レイズ +20";
   }
 }
 

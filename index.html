@@ -620,42 +620,55 @@ function tableEllipse(st) {
 const r = st.type === "poker"? 2.6: 2.3;
 return { rx: r * (st.type === "poker"? 2.15: 2.0), rz: r * 1.05 };
 }
-// デッキ位置：ディーラーの立ち位置からテーブル中央寄り
-function deckPos(st) {
-return { x: st.x + st.dealer.dx * 0.55, z: st.z + st.dealer.dz * 0.55 };
-}
-// 座席の前にカードを置く位置（テーブル中心→座席の 48% 地点、複数枚は扇形に広げる）
-// 扇の広がり方向は「テーブル中心→座席」方向の垂直ではなく、楕円の接線方向（縁に沿う向き）にする。
-// 垂直方向だと角席で扇の端が短軸側のリムを大きくはみ出すため。
+// 自分の手札：テーブル中心→座席の SEAT_CARD_T 地点を中心に、楕円の弧に沿って扇形に広げる。
+// 直線の扇だと角席で端のカードがカメラに近づきすぎて画面下（下バーの裏）に落ちるため、
+// 弧に沿わせて全カードとカメラの距離をそろえる。ピッチ（弧長）は、ランク表示（隅の数字）が
+// 隣のカードに隠れない幅を確保する（検証は test/logic.test.mjs）。
+const SEAT_CARD_T = 0.40, SEAT_FAN_PITCH = 0.66;
 function seatCardPos(st, seatIdx, i, n) {
 const sp = seatWorldPos(st, seatIdx);
-const bx = (sp.x - st.x) * 0.48, bz = (sp.z - st.z) * 0.48;
-const el = tableEllipse(st);
-let tx = -bz / (el.rz * el.rz), tz = bx / (el.rx * el.rx); // 楕円の接線方向
-const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
-const off = (i - (n - 1) / 2) * 0.44;
-return { x: st.x + bx + tx * off, z: st.z + bz + tz * off, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) };
+const bx = (sp.x - st.x) * SEAT_CARD_T, bz = (sp.z - st.z) * SEAT_CARD_T;
+const R = Math.hypot(bx, bz) || 1;
+const dphi = -(i - (n - 1) / 2) * SEAT_FAN_PITCH / R;
+const c = Math.cos(dphi), s = Math.sin(dphi);
+return { x: st.x + bx * c + bz * s, z: st.z - bx * s + bz * c, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) + dphi };
+}
+// ディーラーの手札：ディーラー位置からテーブル中央寄り DEALER_HAND_T の地点に、
+// カード同士を重ねず間隔を空けて横一列に並べる（裏向きのホールカードやデッキが
+// 表向きカードに被ってランクが見えない、という実機フィードバックへの対応）。
+// ディーラーのカードだけ DEALER_CARD_SCALE 倍に大きくし、遠くてもランクが読めるようにする。
+const DEALER_HAND_T = 0.30, DEALER_CARD_SCALE = 1.3, DEALER_PITCH = 1.04;
+function dealerHandPos(st) {
+return { x: st.x + st.dealer.dx * DEALER_HAND_T, z: st.z + st.dealer.dz * DEALER_HAND_T };
 }
 function dealerCardPos(st, i, n) {
-const dp = deckPos(st);
-return { x: dp.x + (i - (n - 1) / 2) * 0.81, z: dp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
+const hp = dealerHandPos(st);
+return { x: hp.x + (i - (n - 1) / 2) * DEALER_PITCH, z: hp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
+}
+// デッキ（シュー）位置：ディーラー手札の横。以前は手札と同じ場所にあり、
+// デッキとホールカードが表向きカードに被さってランクが読めなかった。
+const DECK_LATERAL = 3.1;
+function deckPos(st) {
+const hp = dealerHandPos(st);
+const dl = Math.hypot(st.dealer.dx, st.dealer.dz) || 1;
+return { x: hp.x + (-st.dealer.dz / dl) * DECK_LATERAL, z: hp.z + (st.dealer.dx / dl) * DECK_LATERAL };
 }
 function boardCardPos(st, i) {
 return { x: st.x + (i - 2) * 0.83, z: st.z + 0.15, y: TABLE_Y + i * 0.003, yaw: 0 };
 }
-// 着席カメラ：テーブル中心→座席ベクトルの 88% 地点の真上、高さ 5.0 から急角度で見下ろす。
-// 以前は座席付近・高さ 1.66 の浅い角度で、平らに置かれたカードが潰れて読めなかった
-// （実機フィードバック「もっと上からの視点にして、じゃないと見えない」）。
-// 注視点は自手札寄り（自手札 0.6 : ディーラー手札 0.4）に置き、両方とディーラーの上半身が画角に収まる。
-// パラメータは test/logic.test.mjs の幾何検証（視錐台・遮蔽・見下ろし角）で全席裏付け済み。
-const SEAT_EYE_H = 5.0, SEAT_CAM_T = 0.88;
+// 着席カメラ：テーブル中心→座席ベクトルの SEAT_CAM_T 地点の真上、高さ SEAT_EYE_H から見下ろす。
+// 上からの視点自体は維持しつつ、「相手のカードが見えない」「自分のカードが下バーに隠れる」
+// という実機フィードバックを受けて、テーブルに寄せ、注視点をディーラー寄り（SEAT_LOOK_DEALER_W）に
+// ずらし、自手札とディーラー手札が同時に対象サイズ以上で画面に収まる構図にした。
+// パラメータは test/logic.test.mjs の幾何検証（視錐台・遮蔽・見下ろし角・投影サイズ・帯域）で全席裏付け済み。
+const SEAT_EYE_H = 5.4, SEAT_CAM_T = 0.84, SEAT_LOOK_DEALER_W = 0.45;
 function seatCamera(st, seatIdx) {
 const sp = seatWorldPos(st, seatIdx);
 const own = seatCardPos(st, seatIdx, 0, 1);
 const dc = dealerCardPos(st, 0, 1);
 return {
 pos: { x: st.x + (sp.x - st.x) * SEAT_CAM_T, y: SEAT_EYE_H, z: st.z + (sp.z - st.z) * SEAT_CAM_T },
-look: { x: own.x * 0.6 + dc.x * 0.4, y: TABLE_Y, z: own.z * 0.6 + dc.z * 0.4 }
+look: { x: own.x * (1 - SEAT_LOOK_DEALER_W) + dc.x * SEAT_LOOK_DEALER_W, y: TABLE_Y, z: own.z * (1 - SEAT_LOOK_DEALER_W) + dc.z * SEAT_LOOK_DEALER_W }
 };
 }
 // === PURE LOGIC END ===
@@ -867,7 +880,7 @@ function buildFloor() {
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(15, 2.9),
     new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(signCv) }));
   sign.position.set(3, 3.4, -FLOOR.D / 2 + 0.05); scene.add(sign);
-  // 天井ライト（飾り）。着席カメラ（高さ5.0）の画角に入らないよう高く・小さくしてある
+  // 天井ライト（飾り）。着席カメラ（高さ5.4）の画角に入らないよう高く・小さくしてある
   for (const lx of [-14, 0, 14]) for (const lz of [-6, 6]) {
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 10),
       new THREE.MeshStandardMaterial({ color: 0xffe9a8, emissive: 0xffca55, emissiveIntensity: 1.4 }));
@@ -1116,6 +1129,8 @@ function standUp() {
   $("stick-base").style.display = "block";
   $("action-bar").style.display = "none";
   $("game-banner").style.display = "none";
+  $("game-banner")._txt = ""; // 次に座ったとき同じ文言でもバナーを再表示できるように
+  clearTimeout($("game-banner")._tm);
   syncNow();
 }
 $("btn-stand").onclick = standUp;
@@ -1183,7 +1198,7 @@ $("hud-chips").onclick = () => {
 /* ================= 3Dカード（テーブル上のトランプ） ================= */
 // bj / poker の共有状態から「いまテーブルにあるべきカード」を計算し、
 // ディーラーのデッキ位置からスライドして置かれる／めくられるアニメーションで表示する。
-const CARD_W = 0.72, CARD_D = 1.01; // 高い着席カメラからでも読めるよう大きめ（配置ピッチは純粋ロジック側と連動）
+const CARD_W = 0.72, CARD_D = 1.01; // 高い着席カメラからでも読めるよう大きめ（配置ピッチは純粋ロジック側と連動）。ディーラーのカードは純粋ロジックの DEALER_CARD_SCALE 倍で描く
 const cardTexCache = {};
 function cardFaceTexture(id) {
   if (cardTexCache["f" + id]) return cardTexCache["f" + id];
@@ -1195,12 +1210,13 @@ function cardFaceTexture(id) {
   const r = RANK_CHARS[rankOf(id)] || String(rankOf(id));
   const s = SUIT_CHARS[suitOf(id)];
   c.fillStyle = col; c.textAlign = "center";
-  c.font = "900 52px sans-serif"; c.fillText(r, 36, 58);
-  c.font = "44px sans-serif"; c.fillText(s, 36, 106);
-  c.font = "118px sans-serif"; c.fillText(s, 100, 196);
+  // 隅のインデックスは遠くからでも読めるよう大きめに描く（実機で「ランクが読めない」への対応）
+  c.font = "900 68px sans-serif"; c.fillText(r, 40, 70);
+  c.font = "56px sans-serif"; c.fillText(s, 40, 132);
+  c.font = "118px sans-serif"; c.fillText(s, 100, 206);
   c.save(); c.translate(200, 280); c.rotate(Math.PI); // 右下にも逆向きで（本物のトランプ風）
-  c.font = "900 52px sans-serif"; c.fillText(r, 36, 58);
-  c.font = "44px sans-serif"; c.fillText(s, 36, 106);
+  c.font = "900 68px sans-serif"; c.fillText(r, 40, 70);
+  c.font = "56px sans-serif"; c.fillText(s, 40, 132);
   c.restore();
   const tex = new THREE.CanvasTexture(cv);
   tex.anisotropy = 4;
@@ -1221,13 +1237,14 @@ function cardBackTexture() {
   return tex;
 }
 let _cardGeo = null;
-function makeCardMesh(id) {
+function makeCardMesh(id, scale = 1) {
   if (!_cardGeo) _cardGeo = new THREE.BoxGeometry(CARD_W, 0.014, CARD_D);
   const face = new THREE.MeshStandardMaterial({ map: cardFaceTexture(id), roughness: 0.55 });
   const back = new THREE.MeshStandardMaterial({ map: cardBackTexture(), roughness: 0.55 });
   const edge = new THREE.MeshStandardMaterial({ color: 0xf4efe2, roughness: 0.6 });
   // BoxGeometry の素材順 [+x,-x,+y,-y,+z,-z]：上面(+y)=表面、下面(-y)=裏面。rotation.x=PI で裏向きになる
   const m = new THREE.Mesh(_cardGeo, [edge, edge, face, back, edge, edge]);
+  if (scale !== 1) m.scale.set(scale, 1, scale); // ディーラーのカードだけ大きく（厚みは変えない）
   m.castShadow = true;
   return m;
 }
@@ -1249,7 +1266,7 @@ function seatIdxOfUid(uid, stationId) {
 const tableCards = {}; // key -> { mesh, faceDown, anim, removing }
 function desiredTableCards() {
   const want = {};
-  const add = (key, id, pos, faceDown, st) => { want[key] = { id, ...pos, faceDown, st }; };
+  const add = (key, id, pos, faceDown, st, scale = 1) => { want[key] = { id, ...pos, faceDown, st, scale }; };
   // ブラックジャック
   const bst = stationById("bj");
   if (bjState && bjState.phase !== "idle") {
@@ -1263,7 +1280,7 @@ function desiredTableCards() {
       if (idx < 0) continue;
       (h.cards || []).forEach((id, i) => add(`bj-${uid}-${i}`, id, seatCardPos(bst, idx, i, h.cards.length), false, bst));
     }
-    dcards.forEach((id, i) => add(`bj-d-${i}`, id, dealerCardPos(bst, i, dcards.length), hideHole && i === 1, bst));
+    dcards.forEach((id, i) => add(`bj-d-${i}`, id, dealerCardPos(bst, i, dcards.length), hideHole && i === 1, bst, DEALER_CARD_SCALE));
   }
   // ポーカー
   const pst = stationById("poker");
@@ -1285,7 +1302,7 @@ function syncTableCards() {
   for (const [key, w] of Object.entries(want)) {
     const cur = tableCards[key];
     if (!cur) {
-      const mesh = makeCardMesh(w.id);
+      const mesh = makeCardMesh(w.id, w.scale || 1);
       const dp = deckPos(w.st);
       mesh.position.set(dp.x, TABLE_Y + 0.03, dp.z);
       mesh.rotation.y = w.yaw;
@@ -1387,8 +1404,8 @@ function tick() {
   // カメラ
   let camPos, camLook;
   if (mySeat) {
-    // 着席カメラ：座席の真上寄り・高さ 5.0 から急角度でテーブル面を見下ろす。
-    // 平らなカードが潰れず読めることを優先した視点（幾何は純粋ロジックの seatCamera に一元化し、テストで全席検証している）。
+    // 着席カメラ：座席の真上寄り・高さ 5.4 から急角度でテーブル面を見下ろす。
+    // 自手札とディーラー手札が同時に読めることを優先した視点（幾何は純粋ロジックの seatCamera に一元化し、テストで全席検証している）。
     const st = stationById(mySeat.station);
     const sc = seatCamera(st, mySeat.idx);
     camPos = new THREE.Vector3(sc.pos.x, sc.pos.y, sc.pos.z);
@@ -1537,7 +1554,17 @@ function renderBjPanel() {
 if (!roomCode || !mySeat || mySeat.station !== "bj") return;
 const S = bjState;
 const banner = $("game-banner");
-const showBanner = (t) => { banner.textContent = t; banner.style.display = t? "block": "none"; };
+// バナーは一時表示：同じ文言が続く間は出しっぱなしにせず2秒で消す。
+// 文字がテーブル上のカードに被り続けないようにするため（実機フィードバック）。
+// 文言が変わったとき（ターン交代・カウントダウン等）だけ再表示する。
+const showBanner = (t) => {
+  if (t === banner._txt) return;
+  banner._txt = t;
+  banner.textContent = t;
+  banner.style.display = t ? "block" : "none";
+  clearTimeout(banner._tm);
+  if (t) banner._tm = setTimeout(() => { banner.style.display = "none"; }, 2000);
+};
 const myHand = S && S.hands? S.hands[myUid]: null;
 let info = "";
 if (S && S.phase!== "idle") {
@@ -1724,7 +1751,15 @@ function renderPokerPanel() {
   if (!roomCode || !mySeat || mySeat.station !== "poker") return;
   const S = pokerState;
   const banner = $("game-banner");
-  const showBanner = (t) => { banner.textContent = t; banner.style.display = t ? "block" : "none"; };
+  // バナーは一時表示（BJ側と同じ。文字がカードに被り続けないように2秒で消す）
+  const showBanner = (t) => {
+    if (t === banner._txt) return;
+    banner._txt = t;
+    banner.textContent = t;
+    banner.style.display = t ? "block" : "none";
+    clearTimeout(banner._tm);
+    if (t) banner._tm = setTimeout(() => { banner.style.display = "none"; }, 2000);
+  };
   const phaseName = { preflop: "プリフロップ", flop: "フロップ", turn: "ターン", river: "リバー", showdown: "ショーダウン", settle: "結果" };
   if (!S || S.phase === "idle") {
     showBanner("「ゲーム開始」で対戦スタート（空席はCPUが入ります）");

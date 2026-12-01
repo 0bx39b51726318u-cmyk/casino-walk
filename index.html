@@ -171,9 +171,50 @@
   }
   .modal h3{ margin:0 0 8px; font-size:19px; }
   .modal .row{ margin-top:12px; }
+
+  /* ---------- 横画面ベース ---------- */
+  /* 縦画面のときだけ「横画面にしてね」を全画面に出す */
+  #rotate-overlay{
+    position:fixed; inset:0; z-index:200; display:none;
+    background:radial-gradient(ellipse at 50% 35%, #1d5c3a 0%, #123524 60%, #0a2417 100%);
+    color:#fff; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; gap:10px; padding:24px;
+  }
+  #rotate-overlay .phone{ font-size:64px; animation:rotphone 1.8s ease-in-out infinite; }
+  @keyframes rotphone{ 0%,25%{ transform:rotate(0deg);} 60%,100%{ transform:rotate(90deg);} }
+  #rotate-overlay .big{ font-size:24px; font-weight:900; margin:0; }
+  #rotate-overlay .sub{ font-size:14px; color:#ffe9a8; margin:0; }
+  @media (orientation: portrait){
+    #rotate-overlay{ display:flex; }
+  }
+  /* 横画面（幅が広く高さが低い）向けの配置 */
+  @media (orientation: landscape){
+    /* ゲームパネルは下シートではなく右シートにして、左に3D画面を残す */
+    .panel{
+      left:auto; width:min(500px,54vw); top:0; bottom:0; height:100%; max-height:none;
+      border-top:none; border-left:4px solid var(--ink); border-radius:22px 0 0 22px;
+      padding-top:calc(12px + env(safe-area-inset-top));
+    }
+    /* 下パネルが無いのでアクションボタンは右下に置く */
+    #btn-action{ bottom:calc(24px + env(safe-area-inset-bottom)); }
+    /* 着席中は右にパネルが出るので「立つ」は左下（スティック跡地）へ */
+    #btn-stand{ right:auto; left:22px; bottom:calc(24px + env(safe-area-inset-bottom)); }
+    /* スティックは少し小さくして画面の高さを圧迫しない */
+    #stick-base{ width:112px; height:112px; bottom:calc(18px + env(safe-area-inset-bottom)); }
+    #toast{ bottom:calc(18px + env(safe-area-inset-bottom)); }
+    .modal{ width:min(94vw,560px); max-height:92dvh; }
+    .logo{ font-size:min(9vw,52px); }
+  }
 </style>
 </head>
 <body>
+
+<!-- 縦画面のときの案内（横画面ベース） -->
+<div id="rotate-overlay">
+  <div class="phone">📱</div>
+  <p class="big">横画面にしてね</p>
+  <p class="sub">このゲームは横画面専用です。<br>スマホを横向きにすると始まります。</p>
+</div>
 
 <!-- タイトル画面 -->
 <section id="screen-title" class="screen active">
@@ -888,10 +929,14 @@ function buildStationMesh(st) {
 function resizeGL() {
   if (!renderer) return;
   const w = $("gl-wrap").clientWidth, h = $("gl-wrap").clientHeight;
+  if (w <= 0 || h <= 0) return;
   renderer.setSize(w, h, false);
-  camera.aspect = w / h; camera.updateProjectionMatrix();
+  camera.aspect = w / h;
+  camera.fov = camera.aspect >= 1 ? 55 : 50; // 横画面は少し広めの画角にする
+  camera.updateProjectionMatrix();
 }
 window.addEventListener("resize", resizeGL);
+window.addEventListener("orientationchange", () => setTimeout(resizeGL, 120));
 
 /* ================= アバター管理 ================= */
 function ensureAvatar(uid, data) {
@@ -1130,8 +1175,14 @@ function tick() {
     camPos = new THREE.Vector3(sp.x - dirx / dl * 0.55, 1.62, sp.z - dirz / dl * 0.55);
     camLook = new THREE.Vector3(st.x, 0.95, st.z);
   } else {
-    camPos = new THREE.Vector3(me.x, 14.5, me.z + 9.8);
-    camLook = new THREE.Vector3(me.x, 0.6, me.z - 1.2);
+    // カメラは必ず部屋の内側に収める。以前は (me.z + 9.8) が南壁の外に出てしまい、
+    // 少し南へ歩くだけで視線が壁（高さ5）に遮られ、自キャラが見えなくなっていた。
+    // カメラと自キャラが同じ室内にあれば、視線が壁を横切ることはない。
+    const camTX = Math.max(-FLOOR.W / 2 + 1.6, Math.min(FLOOR.W / 2 - 1.6, me.x));
+    const camTZ = Math.max(-FLOOR.D / 2 + 1.6, Math.min(FLOOR.D / 2 - 1.6, me.z + 8.8));
+    camPos = new THREE.Vector3(camTX, 13.5, camTZ);
+    // 注視点は毎フレーム自キャラに合わせる（lookAt で常に画面中心に保つ）
+    camLook = new THREE.Vector3(me.x, 0.8, me.z - 0.5);
   }
   camera.position.lerp(camPos, 1 - Math.pow(0.001, dt));
   camera.lookAt(camLook);

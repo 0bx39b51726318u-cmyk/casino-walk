@@ -625,34 +625,37 @@ function deckPos(st) {
 return { x: st.x + st.dealer.dx * 0.55, z: st.z + st.dealer.dz * 0.55 };
 }
 // 座席の前にカードを置く位置（テーブル中心→座席の 48% 地点、複数枚は扇形に広げる）
+// 扇の広がり方向は「テーブル中心→座席」方向の垂直ではなく、楕円の接線方向（縁に沿う向き）にする。
+// 垂直方向だと角席で扇の端が短軸側のリムを大きくはみ出すため。
 function seatCardPos(st, seatIdx, i, n) {
 const sp = seatWorldPos(st, seatIdx);
-const cx = st.x + (sp.x - st.x) * 0.48, cz = st.z + (sp.z - st.z) * 0.48;
-let dx = st.x - sp.x, dz = st.z - sp.z;
-const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
-const px = -dz, pz = dx; // 座席から見た横方向
-const off = (i - (n - 1) / 2) * 0.36;
-return { x: cx + px * off, z: cz + pz * off, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) };
+const bx = (sp.x - st.x) * 0.48, bz = (sp.z - st.z) * 0.48;
+const el = tableEllipse(st);
+let tx = -bz / (el.rz * el.rz), tz = bx / (el.rx * el.rx); // 楕円の接線方向
+const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+const off = (i - (n - 1) / 2) * 0.44;
+return { x: st.x + bx + tx * off, z: st.z + bz + tz * off, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) };
 }
 function dealerCardPos(st, i, n) {
 const dp = deckPos(st);
-return { x: dp.x + (i - (n - 1) / 2) * 0.62, z: dp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
+return { x: dp.x + (i - (n - 1) / 2) * 0.81, z: dp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
 }
 function boardCardPos(st, i) {
-return { x: st.x + (i - 2) * 0.64, z: st.z + 0.15, y: TABLE_Y + i * 0.003, yaw: 0 };
+return { x: st.x + (i - 2) * 0.83, z: st.z + 0.15, y: TABLE_Y + i * 0.003, yaw: 0 };
 }
-// 着席カメラ：座席のすぐ後ろ（テーブル寄り 0.55）、目の高さ 1.66。
-// 注視点は「自分の手札とディーラーの手札の中間（テーブル面）」で、やや見下ろす角度になる。
-const SEAT_EYE_H = 1.66, SEAT_CAM_FORWARD = 0.55;
+// 着席カメラ：テーブル中心→座席ベクトルの 88% 地点の真上、高さ 5.0 から急角度で見下ろす。
+// 以前は座席付近・高さ 1.66 の浅い角度で、平らに置かれたカードが潰れて読めなかった
+// （実機フィードバック「もっと上からの視点にして、じゃないと見えない」）。
+// 注視点は自手札寄り（自手札 0.6 : ディーラー手札 0.4）に置き、両方とディーラーの上半身が画角に収まる。
+// パラメータは test/logic.test.mjs の幾何検証（視錐台・遮蔽・見下ろし角）で全席裏付け済み。
+const SEAT_EYE_H = 5.0, SEAT_CAM_T = 0.88;
 function seatCamera(st, seatIdx) {
 const sp = seatWorldPos(st, seatIdx);
-let dx = st.x - sp.x, dz = st.z - sp.z;
-const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
 const own = seatCardPos(st, seatIdx, 0, 1);
 const dc = dealerCardPos(st, 0, 1);
 return {
-pos: { x: sp.x + dx * SEAT_CAM_FORWARD, y: SEAT_EYE_H, z: sp.z + dz * SEAT_CAM_FORWARD },
-look: { x: (own.x + dc.x) / 2, y: TABLE_Y, z: (own.z + dc.z) / 2 }
+pos: { x: st.x + (sp.x - st.x) * SEAT_CAM_T, y: SEAT_EYE_H, z: st.z + (sp.z - st.z) * SEAT_CAM_T },
+look: { x: own.x * 0.6 + dc.x * 0.4, y: TABLE_Y, z: own.z * 0.6 + dc.z * 0.4 }
 };
 }
 // === PURE LOGIC END ===
@@ -773,6 +776,7 @@ $("btn-leave").onclick = async () => {
 
 /* ================= Three.js フロア ================= */
 let renderer, scene, camera, clock3;
+const stationLabels = []; // { id, sprite } テーブル名の看板（着席中は自分の台だけ隠す）
 const avatars = {}; // uid -> { group, target:{x,z,rot}, seated:boolean }
 const texLoader = { cache: {} };
 function makeTextSprite(text, opts = {}) {
@@ -863,11 +867,11 @@ function buildFloor() {
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(15, 2.9),
     new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(signCv) }));
   sign.position.set(3, 3.4, -FLOOR.D / 2 + 0.05); scene.add(sign);
-  // 天井ライト（飾り）
+  // 天井ライト（飾り）。着席カメラ（高さ5.0）の画角に入らないよう高く・小さくしてある
   for (const lx of [-14, 0, 14]) for (const lz of [-6, 6]) {
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10),
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 10),
       new THREE.MeshStandardMaterial({ color: 0xffe9a8, emissive: 0xffca55, emissiveIntensity: 1.4 }));
-    lamp.position.set(lx, 4.5, lz); scene.add(lamp);
+    lamp.position.set(lx, 4.85, lz); scene.add(lamp);
     box(0.06, 0.6, 0.06, 0x111111, lx, 4.85, lz);
   }
   // バーカウンター（南東）
@@ -966,6 +970,7 @@ function buildStationMesh(st) {
   scene.add(makeDeckMesh(st));
   const label = makeTextSprite(st.name, { color: "#ffd94d" });
   label.position.set(st.x, 3.3, st.z); label.scale.set(4.2, 1.15, 1); scene.add(label);
+  stationLabels.push({ id: st.id, sprite: label }); // 着席中は自分の台の看板を隠す（描画ループ側）
 }
 function resizeGL() {
   if (!renderer) return;
@@ -1178,7 +1183,7 @@ $("hud-chips").onclick = () => {
 /* ================= 3Dカード（テーブル上のトランプ） ================= */
 // bj / poker の共有状態から「いまテーブルにあるべきカード」を計算し、
 // ディーラーのデッキ位置からスライドして置かれる／めくられるアニメーションで表示する。
-const CARD_W = 0.55, CARD_D = 0.78; // TABLE_Y（天面の高さ）は純粋ロジック側で定義
+const CARD_W = 0.72, CARD_D = 1.01; // 高い着席カメラからでも読めるよう大きめ（配置ピッチは純粋ロジック側と連動）
 const cardTexCache = {};
 function cardFaceTexture(id) {
   if (cardTexCache["f" + id]) return cardTexCache["f" + id];
@@ -1382,9 +1387,8 @@ function tick() {
   // カメラ
   let camPos, camLook;
   if (mySeat) {
-    // 一人称：座席のすぐ後ろ・テーブル寄りの目の高さから、
-    // 自分の手札とディーラーの手札の中間（テーブル面）を見る。
-    // 幾何は純粋ロジックの seatCamera に一元化し、テストで全席検証している。
+    // 着席カメラ：座席の真上寄り・高さ 5.0 から急角度でテーブル面を見下ろす。
+    // 平らなカードが潰れず読めることを優先した視点（幾何は純粋ロジックの seatCamera に一元化し、テストで全席検証している）。
     const st = stationById(mySeat.station);
     const sc = seatCamera(st, mySeat.idx);
     camPos = new THREE.Vector3(sc.pos.x, sc.pos.y, sc.pos.z);
@@ -1399,6 +1403,8 @@ function tick() {
     // 注視点は毎フレーム自キャラに合わせる（lookAt で常に画面中心に保つ）
     camLook = new THREE.Vector3(me.x, 0.8, me.z - 0.5);
   }
+  // 着席中は自分の台の名前看板がテーブル中央に被るので隠す（他の台の看板は残す）
+  for (const e of stationLabels) e.sprite.visible = !(mySeat && mySeat.station === e.id);
   camera.position.lerp(camPos, 1 - Math.pow(0.001, dt));
   camera.lookAt(camLook);
   updateTableCards(dt);

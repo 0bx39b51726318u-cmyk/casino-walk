@@ -456,6 +456,18 @@ case "push": return 0;
 default: return -bet; // lose / bust
 }
 }
+// ディーラーの手番を1ステップだけ進める純粋関数（演出のため一括処理しない）。
+// ヒットすべきなら山札から1枚だけ移して {action:'hit'}、そうでなければ {action:'stand'}。
+// 入力は変更しない（新しい配列を返す）。
+function bjDealerStepPure(dealerCards, deck) {
+const cards = (dealerCards || []).slice();
+const rest = (deck || []).slice();
+if (bjDealerShouldHit(cards) && rest.length > 0) {
+cards.push(rest.pop());
+return { action: "hit", dealerCards: cards, deck: rest };
+}
+return { action: "stand", dealerCards: cards, deck: rest };
+}
 
 /* ---------- スロット ---------- */
 const SLOT_SYMBOLS = ["🍒", "🍋", "🔔", "⭐", "💎", "7️⃣"];
@@ -610,6 +622,26 @@ if (!boardIds || boardIds.length === 0) return preflopStrength(holeIds);
 const sc = evaluateHand([...holeIds,...boardIds]);
 // カテゴリを主軸に 0..1 へ
 return Math.max(0.05, Math.min(0.98, sc[0] / 8 * 0.85 + (sc[1] || 0) / 14 * 0.13));
+}
+// ストリート遷移で配るボードの枚数（フロップは3枚まとめて1段階、ターン/リバーは1枚）
+function pkStreetDealCount(phase) {
+if (phase === "preflop") return 3;
+if (phase === "flop" || phase === "turn") return 1;
+return 0;
+}
+function pkNextPhase(phase) {
+return { preflop: "flop", flop: "turn", turn: "river" }[phase] || null;
+}
+// ボードを1ストリート分だけ開く純粋関数。入力は変更しない。
+// 次のストリートがなければ null（リバーの次はショーダウン）。
+function pkDealStreetPure(phase, board, deck) {
+const n = pkStreetDealCount(phase);
+const np = pkNextPhase(phase);
+if (!n || !np) return null;
+const b = (board || []).slice();
+const d = (deck || []).slice();
+for (let i = 0; i < n && d.length > 0; i++) b.push(d.pop());
+return { phase: np, board: b, deck: d };
 }
 /* ---------- テーブル上のカード配置・着席カメラ（幾何） ---------- */
 // テーブル天面の高さと縁（リム）の寸法。3D描画側（buildStationMesh）と必ず一致させること。
@@ -1631,25 +1663,45 @@ const dealerCards = [deck.pop(), deck.pop()];
 const order = bjSeated().map((s) => s.uid).filter((uid) => hands[uid]);
 const turn = order.find((uid) => hands[uid].status === "playing") || null;
 const next = {...S, hands, dealer: { cards: dealerCards}, deck, turn, phase: turn? "playing": "dealer"};
-if (!turn) bjRunDealer(next); else bjWrite(next);
+if (!turn) bjBeginDealer(next); else bjWrite(next);
 }
 function bjAdvance(S) {
 const order = bjSeated().map((s) => s.uid).filter((uid) => S.hands[uid]);
 const cur = order.indexOf(S.turn);
 const nextUid = order.slice(cur + 1).find((uid) => S.hands[uid].status === "playing") || null;
 if (nextUid) bjWrite({...S, turn: nextUid});
-else bjRunDealer({...S, turn: null});
+else bjBeginDealer({...S, turn: null});
 }
-function bjRunDealer(S) {
+// ディーラー手番の間隔（演出用）：ホールカード公開→約0.9秒、ヒット1枚ごとに約0.9秒、
+// スタンド確定→約0.8秒置いてから結果表示。状態に nextAt（次ステップ時刻）を持たせ、
+// ホストtickが時刻到来で1ステップずつ書く（ホスト再読み込みでも続きから進む）。
+const BJ_DEALER_STEP_MS = 900, BJ_DEALER_BEAT_MS = 800;
+function bjBeginDealer(S) {
+// phase が "dealer" になるとクライアント側でホールカードがめくれる（hideHole が外れる）。
+// まず公開だけを見せ、最初のヒットは nextAt 以降。
+bjWrite({...S, phase: "dealer", turn: null, dealerDone: false, nextAt: Date.now() + BJ_DEALER_STEP_MS});
+}
+function bjDealerStep(S) {
+const step = bjDealerStepPure((S.dealer && S.dealer.cards) || [], S.deck || []);
+if (step.action === "hit") {
+bjWrite({...S, dealer: { cards: step.dealerCards}, deck: step.deck, nextAt: Date.now() + BJ_DEALER_STEP_MS});
+return;
+}
+if (!S.dealerDone) {
+// スタンド確定。最終手札を約0.8秒見せてから結果を出す
+bjWrite({...S, dealerDone: true, nextAt: Date.now() + BJ_DEALER_BEAT_MS});
+return;
+}
+bjSettle(S);
+}
+function bjSettle(S) {
 const dealerCards = (S.dealer && S.dealer.cards)? S.dealer.cards.slice(): [];
-const deck = (S.deck || []).slice();
-while (bjDealerShouldHit(dealerCards) && deck.length > 0) dealerCards.push(deck.pop());
 const hands = {};
 for (const [uid, h] of Object.entries(S.hands)) {
 const outcome = h.left? "lose": h.status === "bust"? "bust": bjOutcome(h.cards, dealerCards);
 hands[uid] = {...h, outcome, delta: bjPayout(h.bet, outcome)};
 }
-bjWrite({...S, phase: "settle", dealer: { cards: dealerCards}, deck, hands, turn: null, endsAt: Date.now() + 7000});
+bjWrite({...S, phase: "settle", dealer: { cards: dealerCards}, hands, turn: null, endsAt: Date.now() + 7000});
 }
 function bjMarkLeft(S, uid) {
 // 立ったプレイヤーのハンドを放棄扱いにする（ベットは戻らない）。
@@ -1681,6 +1733,10 @@ if (seated.length === 0) bjWrite({...S, phase: "idle"});
 else bjWrite({...S, endsAt: Date.now() + 10000});
 } else bjDeal(S);
 }
+} else if (S.phase === "dealer") {
+// ディーラーの手番は1ステップずつ（nextAt 到来で進める）。phase が settle に移るのは
+// bjSettle の一度だけなので二重精算は起きない。
+if (Date.now() >= (S.nextAt || 0)) bjDealerStep(S);
 } else if (S.phase === "settle") {
 if (Date.now() >= (S.endsAt || 0)) {
 if (seated.length >= 1) bjStartBetting((S.round || 0) + 1);
@@ -1777,6 +1833,7 @@ function renderPokerPanel() {
   $("bar-info").textContent = info;
   if (S.phase === "settle") showBanner(S.winnersText || "結果発表！");
   else if (S.phase === "showdown") showBanner("ショーダウン！");
+  else if (S.streetAt) showBanner("次のカードを配ります…");
   else {
     const turnSeat = S.seats[S.turn];
     showBanner(`${phaseName[S.phase] || ""}：${turnSeat ? (turnSeat.uid === myUid ? "あなたの番です！" : `${turnSeat.name} の番…`) : ""}`);
@@ -1795,6 +1852,9 @@ function renderPokerPanel() {
 
 /* ================= ポーカー：ホストエンジン ================= */
 const PK_SB = 10, PK_BB = 20, PK_RAISE = 20;
+// ストリート間の間（約0.9秒）と、ショーダウン公開から結果表示までの間（約1.2秒）。
+// 予約時刻は状態（streetAt / settleAt）に持たせ、ホストtickが1ステップずつ進める。
+const PK_STREET_MS = 900, PK_SHOWDOWN_MS = 1200;
 let pokerNextActAt = 0, pokerDealerBtn = -1;
 function pokerWrite(state) { set(pokerRef(), state).catch(() => {}); }
 function pokerSeatedHumans() {
@@ -1860,13 +1920,14 @@ function pkAwardFoldWin(S) {
 }
 function pkFinishSettle(S) {
   S.phase = "settle"; S.turn = null; S.endsAt = Date.now() + 8000;
+  delete S.streetAt; delete S.settleAt;
   const results = {};
   for (const s of S.seats) if (s && s.kind === "human") results[s.uid] = s.stack - s.startStack;
   S.results = results;
   pokerWrite(S);
 }
 function pkShowdown(S) {
-  S.phase = "showdown";
+  // 前提：phase は "showdown"（ホールカード公開済み）。ここで初めて精算し settle へ移す。
   const contribs = S.seats.map((s, i) => ({
     id: i, bet: s ? s.total || 0 : 0, folded: !s || s.folded,
     score: s && !s.folded ? evaluateHand([...(s.hole || []), ...(S.board || [])]) : [0]
@@ -1884,21 +1945,42 @@ function pkShowdown(S) {
   pkFinishSettle(S);
 }
 function pkAdvanceStreet(S) {
+  // ベッティングラウンド終了。ボードは即座には開かず、間（streetAt）を置いてから
+  // ホストtickが pkDealStreetStep で1ストリートずつ開く（オールイン時のランアウトも同様）。
   for (const s of S.seats) if (s) { s.bet = 0; s.acted = false; }
   S.currentBet = 0;
-  const canAct = S.seats.filter((s) => s && !s.folded && !s.allin).length;
-  if (S.phase === "preflop") { S.board = [S.deck.pop(), S.deck.pop(), S.deck.pop()]; S.phase = "flop"; }
-  else if (S.phase === "flop") { S.board.push(S.deck.pop()); S.phase = "turn"; }
-  else if (S.phase === "turn") { S.board.push(S.deck.pop()); S.phase = "river"; }
-  else if (S.phase === "river") { pkShowdown(S); return; }
-  if (canAct <= 1) {
-    // 全員オールイン等：残りボードを一気に開いてショーダウン
-    while ((S.board || []).length < 5) S.board.push(S.deck.pop());
-    pkShowdown(S); return;
-  }
-  S.turn = pkNextIdx(S, S.dealer, (s) => pkNeedsAction(S, s));
-  pokerNextActAt = Date.now() + 900;
+  S.turn = null;
+  if (S.phase === "river") { pkBeginShowdown(S); return; }
+  S.streetAt = Date.now() + PK_STREET_MS;
   pokerWrite(S);
+}
+function pkBeginShowdown(S) {
+  // phase "showdown" の間、残っているプレイヤーのホールカードが全員に公開される。
+  // 結果（精算）は settleAt 到来後にホストtickが pkShowdown で出す。
+  S.phase = "showdown";
+  S.turn = null;
+  delete S.streetAt;
+  S.settleAt = Date.now() + PK_SHOWDOWN_MS;
+  pokerWrite(S);
+}
+function pkDealStreetStep(S) {
+  const T = JSON.parse(JSON.stringify(S));
+  const r = pkDealStreetPure(T.phase, T.board, T.deck);
+  if (!r) { pkBeginShowdown(T); return; }
+  T.phase = r.phase; T.board = r.board; T.deck = r.deck;
+  delete T.streetAt;
+  if ((T.board || []).length >= 5) { pkBeginShowdown(T); return; }
+  const canAct = T.seats.filter((s) => s && !s.folded && !s.allin).length;
+  if (canAct <= 1) {
+    // オールイン等のランアウト：次のストリートも間を置いて1つずつ開く
+    T.turn = null;
+    T.streetAt = Date.now() + PK_STREET_MS;
+    pokerWrite(T);
+    return;
+  }
+  T.turn = pkNextIdx(T, T.dealer, (s) => pkNeedsAction(T, s));
+  pokerNextActAt = Date.now() + 900;
+  pokerWrite(T);
 }
 function pkApplyAction(S, idx, act) {
   const s = S.seats[idx];
@@ -1972,6 +2054,12 @@ function pokerHostTick() {
     }
     return;
   }
+  if (S.phase === "showdown") {
+    // ホールカード公開を少し見せてから結果（精算）を出す。pkShowdown→pkFinishSettle で
+    // phase が settle に移るため、この分岐に入るのは一度だけ（二重精算なし）。
+    if (Date.now() >= (S.settleAt || 0)) pkShowdown(JSON.parse(JSON.stringify(S)));
+    return;
+  }
   if (!["preflop", "flop", "turn", "river"].includes(S.phase)) return;
   // 途中退席した人間の席はフォールド扱い
   let T = null;
@@ -1986,6 +2074,11 @@ function pokerHostTick() {
     }
   }
   if (T) { pokerSettleFold(T); return; }
+  // ストリートを配る予約がある間は誰の番でもない。時刻到来で1ストリートだけ開く
+  if (S.streetAt) {
+    if (Date.now() >= S.streetAt) pkDealStreetStep(S);
+    return;
+  }
   // CPUの番
   const turnSeat = S.turn !== null && S.turn !== undefined ? S.seats[S.turn] : null;
   if (turnSeat && turnSeat.kind === "cpu" && Date.now() >= pokerNextActAt) {

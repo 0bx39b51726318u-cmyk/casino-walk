@@ -91,7 +91,7 @@
   }
   #btn-action:active{ transform:translateY(4px); box-shadow:0 0 0 var(--ink); }
   #btn-stand{
-    position:absolute; right:16px; bottom:calc(118px + env(safe-area-inset-bottom)); z-index:7; display:none;
+    position:absolute; right:16px; bottom:calc(118px + env(safe-area-inset-bottom)); z-index:15; display:none;
   }
   /* バーチャルスティック */
   #stick-base{
@@ -191,7 +191,7 @@
   @media (orientation: landscape){
     /* ゲームパネルは下シートではなく右シートにして、左に3D画面を残す */
     .panel{
-      left:auto; width:min(500px,54vw); top:0; bottom:0; height:100%; max-height:none;
+      left:auto; width:min(430px,44vw); top:0; bottom:0; height:100%; max-height:none;
       border-top:none; border-left:4px solid var(--ink); border-radius:22px 0 0 22px;
       padding-top:calc(12px + env(safe-area-inset-top));
     }
@@ -923,6 +923,8 @@ function buildStationMesh(st) {
     const back = box(0.85, 0.95, 0.12, 0x7a2d3a, bx, 0.95, bz);
     back.rotation.y = ang;
   }
+  // ディーラーの手元にデッキの山（配布アニメーションの起点）
+  scene.add(makeDeckMesh(st));
   const label = makeTextSprite(st.name, { color: "#ffd94d" });
   label.position.set(st.x, 3.3, st.z); label.scale.set(4.2, 1.15, 1); scene.add(label);
 }
@@ -1055,6 +1057,10 @@ function sitDown(stationId, idx) {
 }
 function standUp() {
   if (!mySeat) return;
+  // 賭けの途中でも立てる。そのハンドは放棄扱いとしてホストへ通知する
+  // （ポーカー=フォールド、ブラックジャック=そのハンドを放棄しベットは戻らない）
+  if (mySeat.station === "bj") sendAct("bj", { type: "leave" });
+  if (mySeat.station === "poker") sendAct("poker", { type: "leave" });
   const st = stationById(mySeat.station);
   mySeat = null;
   me.z += 1.6; // 席の後ろに立つ
@@ -1092,6 +1098,7 @@ function startFloor() {
     for (const [uid, p] of Object.entries(playersData)) if (uid !== myUid) ensureAvatar(uid, p);
     $("hud-members").textContent = `👥 ${Object.keys(playersData).length}`;
     renderBjPanel(); renderPokerPanel();
+    syncTableCards();
   });
   onValue(roomRef(), (snap) => {
     if (!snap.exists() && !leaving) {
@@ -1127,6 +1134,191 @@ $("hud-chips").onclick = () => {
   if (myChips <= 0) { myChips = START_CHIPS; updateHud(); syncNow(); toast("チップを1000に補充しました"); }
 };
 
+/* ================= 3Dカード（テーブル上のトランプ） ================= */
+// bj / poker の共有状態から「いまテーブルにあるべきカード」を計算し、
+// ディーラーのデッキ位置からスライドして置かれる／めくられるアニメーションで表示する。
+const CARD_W = 0.55, CARD_D = 0.78, TABLE_Y = 1.105; // テーブル天面 ≒ 1.09
+const cardTexCache = {};
+function cardFaceTexture(id) {
+  if (cardTexCache["f" + id]) return cardTexCache["f" + id];
+  const cv = document.createElement("canvas"); cv.width = 200; cv.height = 280;
+  const c = cv.getContext("2d");
+  c.fillStyle = "#ffffff"; c.fillRect(0, 0, 200, 280);
+  c.strokeStyle = "#22242c"; c.lineWidth = 6; c.strokeRect(4, 4, 192, 272);
+  const col = isRedCard(id) ? "#d92b20" : "#22242c";
+  const r = RANK_CHARS[rankOf(id)] || String(rankOf(id));
+  const s = SUIT_CHARS[suitOf(id)];
+  c.fillStyle = col; c.textAlign = "center";
+  c.font = "900 52px sans-serif"; c.fillText(r, 36, 58);
+  c.font = "44px sans-serif"; c.fillText(s, 36, 106);
+  c.font = "118px sans-serif"; c.fillText(s, 100, 196);
+  c.save(); c.translate(200, 280); c.rotate(Math.PI); // 右下にも逆向きで（本物のトランプ風）
+  c.font = "900 52px sans-serif"; c.fillText(r, 36, 58);
+  c.font = "44px sans-serif"; c.fillText(s, 36, 106);
+  c.restore();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.anisotropy = 4;
+  cardTexCache["f" + id] = tex;
+  return tex;
+}
+function cardBackTexture() {
+  if (cardTexCache.back) return cardTexCache.back;
+  const cv = document.createElement("canvas"); cv.width = 200; cv.height = 280;
+  const c = cv.getContext("2d");
+  c.fillStyle = "#8e2a47"; c.fillRect(0, 0, 200, 280);
+  c.strokeStyle = "#b03a5b"; c.lineWidth = 10;
+  for (let x = -280; x < 200; x += 28) { c.beginPath(); c.moveTo(x, 280); c.lineTo(x + 280, 0); c.stroke(); }
+  c.strokeStyle = "#ffffff"; c.lineWidth = 8; c.strokeRect(10, 10, 180, 260);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.anisotropy = 4;
+  cardTexCache.back = tex;
+  return tex;
+}
+let _cardGeo = null;
+function makeCardMesh(id) {
+  if (!_cardGeo) _cardGeo = new THREE.BoxGeometry(CARD_W, 0.014, CARD_D);
+  const face = new THREE.MeshStandardMaterial({ map: cardFaceTexture(id), roughness: 0.55 });
+  const back = new THREE.MeshStandardMaterial({ map: cardBackTexture(), roughness: 0.55 });
+  const edge = new THREE.MeshStandardMaterial({ color: 0xf4efe2, roughness: 0.6 });
+  // BoxGeometry の素材順 [+x,-x,+y,-y,+z,-z]：上面(+y)=表面、下面(-y)=裏面。rotation.x=PI で裏向きになる
+  const m = new THREE.Mesh(_cardGeo, [edge, edge, face, back, edge, edge]);
+  m.castShadow = true;
+  return m;
+}
+function makeDeckMesh(st) {
+  const dp = deckPos(st);
+  const back = new THREE.MeshStandardMaterial({ map: cardBackTexture(), roughness: 0.55 });
+  const edge = new THREE.MeshStandardMaterial({ color: 0xf4efe2, roughness: 0.6 });
+  const m = new THREE.Mesh(new THREE.BoxGeometry(CARD_W, 0.07, CARD_D), [edge, edge, back, edge, edge, edge]);
+  m.position.set(dp.x, TABLE_Y + 0.02, dp.z);
+  m.rotation.y = Math.PI;
+  m.castShadow = true;
+  return m;
+}
+// デッキ位置：ディーラーの立ち位置からテーブル中央寄り
+function deckPos(st) {
+  return { x: st.x + st.dealer.dx * 0.55, z: st.z + st.dealer.dz * 0.55 };
+}
+// 座席の前にカードを置く位置（テーブル中心→座席の 55% 地点、複数枚は扇形に広げる）
+function seatCardPos(st, seatIdx, i, n) {
+  const sp = seatWorldPos(st, seatIdx);
+  const cx = st.x + (sp.x - st.x) * 0.55, cz = st.z + (sp.z - st.z) * 0.55;
+  let dx = st.x - sp.x, dz = st.z - sp.z;
+  const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+  const px = -dz, pz = dx; // 座席から見た横方向
+  const off = (i - (n - 1) / 2) * 0.36;
+  return { x: cx + px * off, z: cz + pz * off, y: TABLE_Y + i * 0.003, yaw: Math.atan2(sp.x - st.x, sp.z - st.z) };
+}
+function dealerCardPos(st, i, n) {
+  const dp = deckPos(st);
+  return { x: dp.x + (i - (n - 1) / 2) * 0.62, z: dp.z, y: TABLE_Y + i * 0.003, yaw: Math.PI };
+}
+function boardCardPos(st, i) {
+  return { x: st.x + (i - 2) * 0.64, z: st.z + 0.15, y: TABLE_Y + i * 0.003, yaw: 0 };
+}
+function seatIdxOfUid(uid, stationId) {
+  const p = playersData[uid];
+  return p && p.seat && p.seat.station === stationId ? p.seat.idx : -1;
+}
+const tableCards = {}; // key -> { mesh, faceDown, anim, removing }
+function desiredTableCards() {
+  const want = {};
+  const add = (key, id, pos, faceDown, st) => { want[key] = { id, ...pos, faceDown, st }; };
+  // ブラックジャック
+  const bst = stationById("bj");
+  if (bjState && bjState.phase !== "idle") {
+    const dcards = (bjState.dealer && bjState.dealer.cards) || [];
+    const hideHole = bjState.phase === "betting" || bjState.phase === "playing";
+    const hands = Object.entries(bjState.hands || {})
+      .sort((a, b) => (a[1].idx ?? 99) - (b[1].idx ?? 99));
+    for (const [uid, h] of hands) {
+      if (h.left) continue; // 放棄したハンドのカードは片付ける
+      const idx = typeof h.idx === "number" ? h.idx : seatIdxOfUid(uid, "bj");
+      if (idx < 0) continue;
+      (h.cards || []).forEach((id, i) => add(`bj-${uid}-${i}`, id, seatCardPos(bst, idx, i, h.cards.length), false, bst));
+    }
+    dcards.forEach((id, i) => add(`bj-d-${i}`, id, dealerCardPos(bst, i, dcards.length), hideHole && i === 1, bst));
+  }
+  // ポーカー
+  const pst = stationById("poker");
+  if (pokerState && pokerState.phase !== "idle") {
+    (pokerState.board || []).forEach((id, i) => add(`pk-b-${i}`, id, boardCardPos(pst, i), false, pst));
+    (pokerState.seats || []).forEach((s, i) => {
+      if (!s || s.folded || !s.hole || s.hole.length < 2) return;
+      const reveal = (s.kind === "human" && s.uid === myUid)
+        || pokerState.phase === "showdown" || pokerState.phase === "settle";
+      s.hole.forEach((id, j) => add(`pk-${i}-${j}`, id, seatCardPos(pst, i, j, 2), !reveal, pst));
+    });
+  }
+  return want;
+}
+function syncTableCards() {
+  if (!scene) return;
+  const want = desiredTableCards();
+  let spawnOrder = 0;
+  for (const [key, w] of Object.entries(want)) {
+    const cur = tableCards[key];
+    if (!cur) {
+      const mesh = makeCardMesh(w.id);
+      const dp = deckPos(w.st);
+      mesh.position.set(dp.x, TABLE_Y + 0.03, dp.z);
+      mesh.rotation.y = w.yaw;
+      mesh.rotation.x = w.faceDown ? Math.PI : 0;
+      scene.add(mesh);
+      tableCards[key] = { mesh, faceDown: w.faceDown, removing: false, anim: {
+        fx: dp.x, fy: TABLE_Y + 0.03, fz: dp.z, tx: w.x, ty: w.y, tz: w.z,
+        t: -spawnOrder * 0.14, dur: 0.4,
+        ff: w.faceDown ? Math.PI : 0, tf: w.faceDown ? Math.PI : 0 } };
+      spawnOrder++;
+    } else {
+      if (cur.removing) { cur.removing = false; cur.anim = null; }
+      const targetFlip = w.faceDown ? Math.PI : 0;
+      const curFlip = cur.anim ? cur.anim.tf : (cur.faceDown ? Math.PI : 0);
+      const posChanged = !cur.anim
+        && (Math.abs(cur.mesh.position.x - w.x) > 0.01 || Math.abs(cur.mesh.position.z - w.z) > 0.01);
+      if (posChanged || curFlip !== targetFlip) {
+        cur.anim = { fx: cur.mesh.position.x, fy: cur.mesh.position.y, fz: cur.mesh.position.z,
+          tx: w.x, ty: w.y, tz: w.z, t: 0, dur: 0.34,
+          ff: cur.mesh.rotation.x, tf: targetFlip };
+      }
+      cur.faceDown = w.faceDown;
+      cur.mesh.rotation.y = w.yaw;
+    }
+  }
+  // 状態から消えたカードはデッキへ片付ける
+  for (const [key, cur] of Object.entries(tableCards)) {
+    if (want[key] || cur.removing) continue;
+    const dp = deckPos(stationById(key.startsWith("pk") ? "poker" : "bj"));
+    cur.removing = true;
+    cur.anim = { fx: cur.mesh.position.x, fy: cur.mesh.position.y, fz: cur.mesh.position.z,
+      tx: dp.x, ty: TABLE_Y + 0.03, tz: dp.z, t: 0, dur: 0.3,
+      ff: cur.mesh.rotation.x, tf: cur.mesh.rotation.x };
+  }
+}
+function updateTableCards(dt) {
+  for (const [key, cur] of Object.entries(tableCards)) {
+    const a = cur.anim;
+    if (!a) continue;
+    a.t += dt / a.dur;
+    if (a.t < 0) continue; // 配布の順番待ち（少し浮かせたままデッキ上で待つ）
+    const k = Math.min(a.t, 1);
+    const e = 1 - Math.pow(1 - k, 2);
+    cur.mesh.position.x = a.fx + (a.tx - a.fx) * e;
+    cur.mesh.position.z = a.fz + (a.tz - a.fz) * e;
+    cur.mesh.position.y = a.fy + (a.ty - a.fy) * e + Math.sin(k * Math.PI) * 0.18;
+    cur.mesh.rotation.x = a.ff + (a.tf - a.ff) * e;
+    if (a.t >= 1) {
+      cur.anim = null;
+      cur.mesh.position.y = a.ty;
+      if (cur.removing) {
+        scene.remove(cur.mesh);
+        for (const m of [].concat(cur.mesh.material)) m.dispose();
+        delete tableCards[key];
+      }
+    }
+  }
+}
+
 /* ================= メインループ ================= */
 function tick() {
   const dt = Math.min(clock3.getDelta(), 0.05);
@@ -1147,6 +1339,7 @@ function tick() {
   if (myAv) {
     myAv.group.position.set(me.x, mySeat ? 0.32 : 0, me.z);
     myAv.group.rotation.y = me.rot;
+    myAv.group.visible = !mySeat; // 着席中は一人称なので自分の体は映さない（他者からは見える）
     animateLegs(myAv, !mySeat && (inputVector().x !== 0 || inputVector().z !== 0), dt);
   }
   // 他プレイヤー（補間）
@@ -1168,12 +1361,15 @@ function tick() {
   // カメラ
   let camPos, camLook;
   if (mySeat) {
+    // 一人称：座席位置の目の高さから、テーブル中央〜ディーラー方向を見る
     const st = stationById(mySeat.station);
     const sp = seatWorldPos(st, mySeat.idx);
     const dirx = st.x - sp.x, dirz = st.z - sp.z;
     const dl = Math.hypot(dirx, dirz) || 1;
-    camPos = new THREE.Vector3(sp.x - dirx / dl * 0.55, 1.62, sp.z - dirz / dl * 0.55);
-    camLook = new THREE.Vector3(st.x, 0.95, st.z);
+    camPos = new THREE.Vector3(sp.x + dirx / dl * 0.35, 1.38, sp.z + dirz / dl * 0.35);
+    camLook = new THREE.Vector3(
+      st.x + (st.dealer ? st.dealer.dx * 0.35 : 0), 1.0,
+      st.z + (st.dealer ? st.dealer.dz * 0.35 : 0));
   } else {
     // カメラは必ず部屋の内側に収める。以前は (me.z + 9.8) が南壁の外に出てしまい、
     // 少し南へ歩くだけで視線が壁（高さ5）に遮られ、自キャラが見えなくなっていた。
@@ -1186,6 +1382,7 @@ function tick() {
   }
   camera.position.lerp(camPos, 1 - Math.pow(0.001, dt));
   camera.lookAt(camLook);
+  updateTableCards(dt);
   renderer.render(scene, camera);
 }
 let legPhase = 0;
@@ -1311,12 +1508,13 @@ bjAppliedRound = bjState.round;
 const hand = (bjState.hands || {})[myUid];
 if (hand && typeof hand.delta === "number" && hand.delta!== 0) {
 addChips(hand.delta);
-toast(hand.delta > 0? `🂡 ブラックジャック +${hand.delta}`: `🂡 ブラックジャック ${hand.delta}`);
+toast(hand.left? `🂡 放棄したハンド ${hand.delta}`: hand.delta > 0? `🂡 ブラックジャック +${hand.delta}`: `🂡 ブラックジャック ${hand.delta}`);
 } else if (hand) {
 toast("🂡 引き分け（返金）");
 }
 }
 renderBjPanel();
+syncTableCards();
 }
 function renderBjPanel() {
 if (!roomCode) return;
@@ -1338,7 +1536,7 @@ const wrap = $("bj-hands"); wrap.innerHTML = "";
 for (const [uid, h] of Object.entries(hands)) {
 const div = document.createElement("div");
 div.className = "hand-block" + (S.turn === uid && S.phase === "playing"? " turn": "");
-const status = h.status === "bust"? "バースト": h.status === "stand"? "スタンド"
+const status = h.left? "放棄": h.status === "bust"? "バースト": h.status === "stand"? "スタンド"
 : h.status === "done"? "BJ": S.phase === "settle"? (h.outcome === "push"? "引き分け": h.delta > 0? `+${h.delta}`: `${h.delta}`)
 : S.turn === uid? "考え中…": "待機";
 div.innerHTML = `<div class="who">${uid === myUid? "🙂": "👤"} ${h.name || "プレイヤー"}
@@ -1385,6 +1583,7 @@ function bjDeal(S) {
 const deck = shuffleDeck(newDeck(), Math.random);
 const hands = {};
 for (const [uid, h] of Object.entries(S.hands)) {
+if (h.left) { hands[uid] = {...h, cards: [], status: "left"}; continue;}
 const cards = [deck.pop(), deck.pop()];
 hands[uid] = {...h, cards, status: bjHandValue(cards).blackjack? "done": "playing"};
 }
@@ -1407,15 +1606,32 @@ const deck = (S.deck || []).slice();
 while (bjDealerShouldHit(dealerCards) && deck.length > 0) dealerCards.push(deck.pop());
 const hands = {};
 for (const [uid, h] of Object.entries(S.hands)) {
-const outcome = h.status === "bust"? "bust": bjOutcome(h.cards, dealerCards);
+const outcome = h.left? "lose": h.status === "bust"? "bust": bjOutcome(h.cards, dealerCards);
 hands[uid] = {...h, outcome, delta: bjPayout(h.bet, outcome)};
 }
 bjWrite({...S, phase: "settle", dealer: { cards: dealerCards}, deck, hands, turn: null, endsAt: Date.now() + 7000});
+}
+function bjMarkLeft(S, uid) {
+// 立ったプレイヤーのハンドを放棄扱いにする（ベットは戻らない）。
+// 精算は通常の settle で delta=-bet として一度だけ適用される（ラウンドガードと整合）。
+if (S.phase!== "betting" && S.phase!== "playing") return;
+const hand = (S.hands || {})[uid];
+if (!hand || hand.left) return;
+const next = {...S, hands: {...S.hands, [uid]: {...hand, left: true, status: "left"}}};
+if (S.phase === "playing" && S.turn === uid) bjAdvance(next); // 自分の番なら次へ進めて止めない
+else bjWrite(next);
 }
 function bjHostTick() {
 const S = bjState;
 const seated = bjSeated();
 if (!S) { bjWrite({ phase: "idle", round: 0, hands: {}, dealer: { cards: []}, turn: null, deck: []}); return;}
+if (S.phase === "betting" || S.phase === "playing") {
+// 席を立った／切断したプレイヤーのハンドは放棄扱いにして進行を止めない（leave 通知の取りこぼし対策）
+for (const uid of Object.keys(S.hands || {})) {
+const p = playersData[uid];
+if ((!p ||!p.seat || p.seat.station!== "bj") &&!S.hands[uid].left) { bjMarkLeft(S, uid); return;}
+}
+}
 if (S.phase === "idle") {
 if (seated.length >= 1) bjStartBetting((S.round || 0) + 1);
 } else if (S.phase === "betting") {
@@ -1435,13 +1651,14 @@ else bjWrite({ phase: "idle", round: S.round || 0, hands: {}, dealer: { cards: [
 function bjConsumeAct(uid, act) {
 const S = bjState;
 if (!S ||!act) return;
+if (act.type === "leave") { bjMarkLeft(S, uid); return;}
 if (act.type === "bet" && S.phase === "betting") {
 const p = playersData[uid];
 if (!p ||!p.seat || p.seat.station!== "bj") return;
 if (![10, 50, 100].includes(act.amount)) return;
 if ((p.chips?? 0) < act.amount) return;
 if ((S.hands || {})[uid]) return;
-const hands = {...(S.hands || {}), [uid]: { name: p.name || "プレイヤー", bet: act.amount, cards: [], status: "wait"}};
+const hands = {...(S.hands || {}), [uid]: { name: p.name || "プレイヤー", bet: act.amount, cards: [], status: "wait", idx: p.seat.idx}};
 const next = {...S, hands};
 bjWrite(next);
 // 全員ベットしたら即配布
@@ -1487,6 +1704,7 @@ function onPokerState() {
     }
   }
   renderPokerPanel();
+  syncTableCards();
 }
 function renderPokerPanel() {
   if (!roomCode) return;
@@ -1688,9 +1906,30 @@ function pkApplyAction(S, idx, act) {
   pokerNextActAt = Date.now() + 900;
   pokerWrite(S);
 }
+function pokerSettleFold(T) {
+  // フォールド反映後の後処理：全員フォールドなら勝者確定、番の人が降りていたら次へ進める
+  if (pkAwardFoldWin(T)) return;
+  if (T.turn !== null && T.turn !== undefined && T.seats[T.turn] && T.seats[T.turn].folded) {
+    const next = pkNextIdx(T, T.turn, (x) => pkNeedsAction(T, x));
+    if (next === -1) { pkAdvanceStreet(T); return; }
+    T.turn = next;
+    pokerNextActAt = Date.now() + 900;
+  }
+  pokerWrite(T);
+}
 function pokerConsumeAct(uid, act) {
   const S = pokerState;
   if (!S || !act) return;
+  if (act.type === "leave") {
+    // 賭けの途中で立ったらフォールド扱い（投じたチップはポットに残る）
+    if (!["preflop", "flop", "turn", "river"].includes(S.phase)) return;
+    const idx = (S.seats || []).findIndex((s) => s && s.kind === "human" && s.uid === uid);
+    if (idx < 0 || S.seats[idx].folded) return;
+    const T = JSON.parse(JSON.stringify(S));
+    T.seats[idx].folded = true; T.seats[idx].acted = true;
+    pokerSettleFold(T);
+    return;
+  }
   if (act.type === "start") {
     if (S.phase !== "idle") return;
     const p = playersData[uid];
@@ -1727,16 +1966,7 @@ function pokerHostTick() {
       }
     }
   }
-  if (T) {
-    if (pkAwardFoldWin(T)) return;
-    if (T.turn !== null && !pkNeedsAction(T, T.seats[T.turn]) && T.seats[T.turn].folded) {
-      const next = pkNextIdx(T, T.turn, (x) => pkNeedsAction(T, x));
-      if (next === -1) { pkAdvanceStreet(T); return; }
-      T.turn = next;
-    }
-    pokerWrite(T);
-    return;
-  }
+  if (T) { pokerSettleFold(T); return; }
   // CPUの番
   const turnSeat = S.turn !== null && S.turn !== undefined ? S.seats[S.turn] : null;
   if (turnSeat && turnSeat.kind === "cpu" && Date.now() >= pokerNextActAt) {
@@ -1776,7 +2006,7 @@ const HOWTO = {
     <p>🎰 <b>歩けるカジノ</b>は、友達とルームコードで集まって3Dカジノフロアを歩き回れるゲームです（2〜6人）。</p>
     <p>・左下のスティックで移動（PCはWASD/矢印キー）<br>
     ・スロット台やテーブルの席に近づくとボタンが出ます<br>
-    ・テーブルに座ると一人称視点でゲーム開始。「立つ」でまた歩けます<br>
+    ・テーブルに座ると一人称視点でゲーム開始。「立つ」でまた歩けます（賭けの途中で立つと、そのハンドは放棄になります）<br>
     ・チップは最初1000。なくなったら画面上の💰をタップで補充できます</p>
     <p>遊べるゲーム：<b>スロット</b>（1人用）／<b>ブラックジャック</b>（全員vsディーラー）／<b>ポーカー</b>（テキサスホールデム、空席はCPU）</p>` },
   slot: { title: "スロット", body: `
@@ -1788,14 +2018,16 @@ const HOWTO = {
     ・ベット受付（15秒）の間にベットすると参加できます<br>
     ・自分の番にヒット（1枚引く）かスタンド（勝負）<br>
     ・ディーラーは17以上になるまで引きます<br>
-    ・最初の2枚で21（ブラックジャック）なら配当1.5倍、引き分けは返金</p>` },
+    ・最初の2枚で21（ブラックジャック）なら配当1.5倍、引き分けは返金</p>
+    <p>※賭けの途中でも「立つ」で席を立てますが、そのハンドは放棄になってベットは戻りません。</p>` },
   poker: { title: "ポーカー（テキサスホールデム）", body: `
     <p>手札2枚＋場の共通カード5枚で役を作る勝負。空席にはCPUが入るので1人でも遊べます。</p>
     <p>・ブラインド：SB10 / BB20<br>
     ・進行：プリフロップ→フロップ（3枚）→ターン→リバー、各ラウンドでベット合戦<br>
     ・行動：フォールド（降りる）／チェック or コール（合わせる）／レイズ（+20上乗せ）<br>
     ・最後まで残った人同士でショーダウン、強い役の人がポット総取り（同役は分配）<br>
-    ・役の強さ：ロイヤルフラッシュ＞ストレートフラッシュ＞フォーカード＞フルハウス＞フラッシュ＞ストレート＞スリーカード＞ツーペア＞ワンペア＞ハイカード</p>` }
+    ・役の強さ：ロイヤルフラッシュ＞ストレートフラッシュ＞フォーカード＞フルハウス＞フラッシュ＞ストレート＞スリーカード＞ツーペア＞ワンペア＞ハイカード</p>
+    <p>※賭けの途中でも「立つ」で席を立てますが、そのハンドはフォールド扱いになります。</p>` }
 };
 function openHowto(key) {
   const h = HOWTO[key] || HOWTO.all;
